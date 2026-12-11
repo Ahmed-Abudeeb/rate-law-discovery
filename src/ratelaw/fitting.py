@@ -91,6 +91,32 @@ def evaluate(model: RateModel, exps: list[Experiment], scale: np.ndarray) -> Fit
     return FitResult(model, rss, n, k, aicc(rss, n, k), bic(rss, n, k), ok)
 
 
+def drop_unbalanceable(model: RateModel, W: np.ndarray) -> RateModel:
+    """Remove rate terms that cannot satisfy ``W . rate = 0``.
+
+    If a monomial appears in a set of species ``S`` with ``rank(W[:, S]) == |S|``,
+    the balance forces all its coefficients to zero (e.g. a term in ``dA``
+    only, under ``A + B = const``). Such terms cannot exist in a model that
+    obeys the conservation law, so they are removed outright instead of being
+    left to a soft penalty (where they would fit noise at no parameter cost).
+    """
+    N = model.N.copy()
+    for t in range(len(model.monos)):
+        S = np.flatnonzero(N[t])
+        if len(S) and np.linalg.matrix_rank(W[:, S]) == len(S):
+            N[t, S] = 0.0
+    D = None
+    if model.D is not None:
+        D = model.D.copy()
+        for j in range(model.n_species):
+            S = np.flatnonzero(D[j])
+            if len(S) and np.linalg.matrix_rank(W[:, S]) == len(S):
+                D[j, S] = 0.0
+    if not N.any():
+        return model  # nothing left: keep the original rather than an empty model
+    return RateModel(model.species, model.monos, N, D)
+
+
 def effective_params(model: RateModel, W: np.ndarray) -> int:
     """Free parameters of a model whose rate terms obey the balances ``W N_t = 0``.
 
@@ -159,6 +185,8 @@ def refit(
     """
     if complete is None:
         complete = lambda m: m  # noqa: E731
+    if balance is not None and balance.size:
+        model = drop_unbalanceable(model, balance)
     idx = _param_index(model)
     if free is not None:
         idx = [p for p in idx if p[2] in free]
