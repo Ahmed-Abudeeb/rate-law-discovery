@@ -54,6 +54,7 @@ from typing import Literal
 
 import numpy as np
 
+from .conservation import Invariants, detect_invariants
 from .data import Experiment
 from scipy.optimize import least_squares
 
@@ -79,9 +80,13 @@ class DiscoveryResult:
     fit: FitResult
     method: str
     candidates: list[dict] = field(default_factory=list)
+    invariants: list[str] = field(default_factory=list)
 
     def summary(self) -> str:
-        lines = [f"method: {self.method}", *self.model.equations()]
+        lines = [f"method: {self.method}"]
+        if self.invariants:
+            lines.append("imposed conservation laws: " + "; ".join(self.invariants))
+        lines += self.model.equations()
         lines.append(f"BIC = {self.fit.bic:.2f}, AICc = {self.fit.aicc:.2f}, scaled RSS = {self.fit.rss:.4g}, n_params = {self.fit.k}")
         for row in self.fit.table():
             lines.append(
@@ -175,13 +180,21 @@ def _without(model: RateModel, kind: str, a: int, i: int) -> RateModel:
 
 
 def prune(
-    start: FitResult, exps: list[Experiment], scale: np.ndarray, criterion: str = "bic", max_steps: int = 20
+    start: FitResult,
+    exps: list[Experiment],
+    scale: np.ndarray,
+    criterion: str = "bic",
+    max_steps: int = 20,
+    inv: Invariants | None = None,
+    tie: float = 0.5,
 ) -> FitResult:
     """Backward elimination with full NLS refits (warm-started), guided by ``criterion``.
 
-    Each step tries deleting every active coefficient, refits the reduced
-    model by simulation and keeps the best deletion if it lowers AICc.
+    Each step tries deleting every active coefficient (of the independent
+    species, if conservation laws are imposed), refits the reduced model by
+    simulation and keeps the best deletion if it lowers the criterion.
     """
+    W = _balance(inv)
     current = start
     for _ in range(max_steps):
         m = current.model
@@ -195,56 +208,97 @@ def prune(
             reduced = _without(m, *slot)
             if any(not reduced.N[:, i].any() and m.N[:, i].any() for i in range(m.n_species)):
                 continue  # never delete the last rate term of a reacting species
-            trials.append(refit(reduced, exps, scale, max_nfev=50))
+            trials.append(refit(reduced, exps, scale, max_nfev=50, balance=W))
         if not trials:
             break
         best = min(trials, key=lambda f: getattr(f, criterion))
-        if getattr(best, criterion) < getattr(current, criterion):
+        # Occam tie-break: accept a deletion that worsens the criterion by
+        # less than ``tie`` (0.5 units: "not worth more than a bare mention"
+        # on the Kass & Raftery BIC scale). Under a conservation hypothesis a
+        # term forced to ~0 by the balance costs no effective parameter, so
+        # its deletion is an exact tie up to optimiser noise.
+        if getattr(best, criterion) <= getattr(current, criterion) + tie:
             current = best
         else:
             break
     if current is not start:  # polish the final parameters and CIs
-        current = refit(current.model, exps, scale)
+        current = refit(current.model, exps, scale, balance=W)
     return current
+
+
+def _balance(inv: Invariants | None) -> np.ndarray | None:
+    return None if inv is None or inv.k == 0 else inv.W
 
 
 def swap_search(
     start: FitResult,
-    per_eq: list[list[tuple[float, np.ndarray, np.ndarray]]],
+    per_eq: list[tuple[int, list[tuple[float, np.ndarray, np.ndarray]]]],
     exps: list[Experiment],
     scale: np.ndarray,
     criterion: str = "bic",
     n_screen: int = 3,
+    n_pair: int = 4,
     max_sweeps: int = 3,
+    inv: Invariants | None = None,
 ) -> FitResult:
-    """Coordinate descent over per-equation candidate supports.
+    """Local search over per-equation candidate supports, judged by coupled NLS.
 
-    For equation ``i`` every alternative support is substituted into the
-    current model and *screened* by one coupled simulation (decoupled-fit
-    coefficients, no refit). The ``n_screen`` most promising are refitted by
-    coupled NLS; the best replaces the current model if it lowers the IC.
+    Moves:
+        * single swaps -- replace the support of one equation by any of its
+          candidates;
+        * pair swaps -- replace two equations at once by any combination of
+          their ``n_pair`` best candidates. Needed because a wrong term in one
+          equation is often *compensated* by a wrong term in another (e.g.
+          ``dA ~ A*B`` with a matching error in ``dB``), so no single swap
+          improves the fit.
+
+    Every move is first *screened* by one coupled simulation (decoupled-fit
+    coefficients, no refit); the ``n_screen`` most promising moves are
+    refitted by coupled NLS and the best is kept if it lowers the criterion.
     """
+    W = _balance(inv)
     current = start
+
+    def substitute(m: RateModel, cols: list[tuple[int, np.ndarray, np.ndarray]]) -> RateModel:
+        N = m.N.copy()
+        D = np.zeros((m.n_species, m.n_species)) if m.D is None else m.D.copy()
+        for i, n_col, d_col in cols:
+            N[:, i] = n_col
+            D[:, i] = d_col
+        return RateModel(m.species, m.monos, N, D)
+
+    def key_of(m: RateModel, i: int) -> tuple:
+        Dm = np.zeros((m.n_species, m.n_species)) if m.D is None else m.D
+        return (tuple(m.N[:, i] != 0), tuple(Dm[:, i] != 0))
+
+    def try_moves(moves: list[list[tuple[int, np.ndarray, np.ndarray]]]) -> bool:
+        nonlocal current
+        m = current.model
+        screened = [evaluate(substitute(m, mv), exps, scale) for mv in moves]
+        screened.sort(key=lambda f: getattr(f, criterion))
+        improved = False
+        for f in screened[:n_screen]:
+            trial = refit(f.model, exps, scale, max_nfev=60, balance=W)
+            if getattr(trial, criterion) < getattr(current, criterion) - 1e-9:
+                current, improved = trial, True
+        return improved
+
     for _ in range(max_sweeps):
         changed = False
-        for i, cands in enumerate(per_eq):
-            m = current.model
-            Dm = np.zeros((m.n_species, m.n_species)) if m.D is None else m.D
-            cur_key = (tuple(m.N[:, i] != 0), tuple(Dm[:, i] != 0))
-            screened = []
-            for _, n_col, d_col in cands:
-                if (tuple(n_col != 0), tuple(d_col != 0)) == cur_key:
-                    continue
-                N = m.N.copy()
-                N[:, i] = n_col
-                D = Dm.copy()
-                D[:, i] = d_col
-                screened.append(evaluate(RateModel(m.species, m.monos, N, D), exps, scale))
-            screened.sort(key=lambda f: getattr(f, criterion))
-            for f in screened[:n_screen]:
-                trial = refit(f.model, exps, scale, max_nfev=60)
-                if getattr(trial, criterion) < getattr(current, criterion) - 1e-9:
-                    current, changed = trial, True
+        for i, cands in per_eq:
+            k = key_of(current.model, i)
+            moves = [[(i, n, d)] for _, n, d in cands if (tuple(n != 0), tuple(d != 0)) != k]
+            changed |= bool(moves) and try_moves(moves)
+        if not changed and len(per_eq) > 1:
+            for (i, ci), (j, cj) in itertools.combinations(per_eq, 2):
+                ki, kj = key_of(current.model, i), key_of(current.model, j)
+                moves = [
+                    [(i, ni, di), (j, nj, dj)]
+                    for _, ni, di in ci[:n_pair]
+                    for _, nj, dj in cj[:n_pair]
+                    if (tuple(ni != 0), tuple(di != 0)) != ki and (tuple(nj != 0), tuple(dj != 0)) != kj
+                ]
+                changed |= bool(moves) and try_moves(moves)
         if not changed:
             break
     return current
@@ -367,8 +421,9 @@ def discover_sindy(
     do_prune: bool = True,
     criterion: Literal["bic", "aicc"] = "bic",
     max_order: int = 2,
+    conservation: Literal["auto", "off"] = "auto",
 ) -> DiscoveryResult:
-    """Discover a rate law from experiments with SINDy-style sparse regression + AICc.
+    """Discover a rate law from experiments with SINDy-style sparse regression + BIC.
 
     Args:
         exps: training experiments (same species in every experiment).
@@ -391,8 +446,54 @@ def discover_sindy(
             with probability -> 1 as data grow -- which is the goal here;
             AICc optimises prediction and admits each irrelevant term with
             ~16% probability (P(chi2_1 > 2)) versus ~3% for BIC at n ~ 100.
+        conservation: ``"auto"`` detects conservation laws in the data
+            (:mod:`ratelaw.conservation`) and treats them as hypotheses: the
+            search runs with and without them (imposed as soft mass-balance
+            constraints) and the criterion decides, so a falsely detected
+            invariant is rejected by the fit. ``"off"`` disables this (pure
+            data-driven SINDy).
     """
     form, diff = SINDY_METHODS[method]
+    if conservation == "off":
+        hypotheses: list[Invariants | None] = [None]
+    else:
+        detected = detect_invariants(exps)
+        hypotheses = [None]
+        if detected.k:
+            hypotheses.append(detected)
+            if detected.k > 1:  # also test the single most convincing invariant
+                hypotheses.append(_single(detected))
+    per_eq, monos, scaling = _propose(
+        exps, form, diff, rational, thresholds, max_terms, n_prefilter, criterion, max_order
+    )
+    results = [
+        _discover_core(exps, method, per_eq, monos, scaling, top_per_eq, n_refit, do_prune, criterion, inv)
+        for inv in hypotheses
+    ]
+    best = min(results, key=lambda r: getattr(r.fit, criterion))
+    for r in results:
+        best.candidates.append(
+            {"hypothesis": "; ".join(r.invariants) or "no conservation law",
+             "structure": structure_to_str(r.model.structure(), exps[0].species),
+             "bic": r.fit.bic, "aicc": r.fit.aicc}
+        )
+    return best
+
+
+def _single(inv: Invariants) -> Invariants:
+    w = inv.W[:1]
+    dep = [inv.dependent[0]]
+    return Invariants(w, dep, [j for j in range(w.shape[1]) if j not in dep])
+
+
+def _propose(
+    exps: list[Experiment], form: str, diff: str, rational, thresholds, max_terms: int,
+    n_prefilter: int, criterion: str, max_order: int,
+):
+    """Stages (a)-(b): per-equation candidate supports with decoupled-fit coefficients.
+
+    Independent of any conservation hypothesis, so computed once per dataset.
+    """
     species = exps[0].species
     n_sp = len(species)
     scaling = Scaling.from_experiments(exps)
@@ -404,7 +505,7 @@ def discover_sindy(
     n_mono = len(problem.monos)
     offset = len(exps) if form == "integral" else 0
     dec = _Decoupled(exps, scaling)
-    per_eq: list[list[tuple[float, np.ndarray, np.ndarray]]] = []
+    per_eq: list[tuple[int, list[tuple[float, np.ndarray, np.ndarray]]]] = []
     for i in range(n_sp):
         stlsq_masks = []
         for _, N_s, D_s in path:
@@ -413,7 +514,7 @@ def discover_sindy(
         cands = equation_candidates(
             problem.Theta[i], problem.y[i], stlsq_masks, max_terms, n_prefilter, offset, n_mono
         )
-        # (b) decoupled NLS refit of the pre-filtered supports -> well-specified AICc
+        # (b) decoupled NLS refit of the pre-filtered supports -> well-specified IC
         scored = []
         for c in cands:
             N_s = np.zeros((n_mono, n_sp))
@@ -426,28 +527,50 @@ def discover_sindy(
             d_col = np.zeros(n_sp) if m.D is None else m.D[:, i]
             scored.append(dec.fit(i, problem.monos, m.N[:, i], d_col, criterion))
         scored.sort(key=lambda x: x[0])
-        per_eq.append(scored)
+        per_eq.append((i, scored))
+    return per_eq, problem.monos, scaling
 
+
+def _discover_core(
+    exps: list[Experiment], method: str, per_eq, monos: np.ndarray, scaling: Scaling,
+    top_per_eq: int, n_refit: int, do_prune: bool, criterion: str, inv: Invariants | None,
+) -> DiscoveryResult:
+    """Stages (c)-(e) under a fixed conservation-law hypothesis ``inv``.
+
+    The hypothesis enters every coupled NLS fit as a soft mass-balance
+    constraint on each rate term (see :func:`ratelaw.fitting.refit`), so a
+    term that appears in only one species cannot be balanced and is driven
+    to zero -- and then removed by pruning.
+    """
+    species = exps[0].species
+    n_sp = len(species)
+    n_mono = len(monos)
+    W = _balance(inv)
     # (c) joint combinations (decoupled coefficients) -> full simulation IC
-    combos = list(itertools.product(*[c[:top_per_eq] for c in per_eq]))
+    combos = list(itertools.product(*[c[:top_per_eq] for _, c in per_eq]))
     joint: list[FitResult] = []
     for combo in combos:
-        N = np.column_stack([c[1] for c in combo])
-        D = np.column_stack([c[2] for c in combo])
-        joint.append(evaluate(RateModel(list(species), problem.monos.copy(), N, D), exps, scaling.c))
+        N = np.zeros((n_mono, n_sp))
+        D = np.zeros((n_sp, n_sp))
+        for (i, _), c in zip(per_eq, combo):
+            N[:, i] = c[1]
+            D[:, i] = c[2]
+        model = RateModel(list(species), monos.copy(), N, D)
+        joint.append(evaluate(model, exps, scaling.c))
     joint.sort(key=lambda f: getattr(f, criterion))
     refits = sorted(
-        (refit(f.model, exps, scaling.c) for f in joint[:n_refit]), key=lambda f: getattr(f, criterion)
+        (refit(f.model, exps, scaling.c, balance=W) for f in joint[:n_refit]),
+        key=lambda f: getattr(f, criterion),
     )
     best = refits[0]
 
     # (d) coordinate-wise swaps judged by the *coupled* NLS fit: the decoupled
     #     ranking is biased by spline smoothing, so every per-equation
     #     alternative gets a chance against the full model
-    best = swap_search(best, per_eq, exps, scaling.c, criterion)
+    best = swap_search(best, per_eq, exps, scaling.c, criterion, inv=inv)
     # (e) backward pruning
     if do_prune:
-        best = prune(best, exps, scaling.c, criterion)
+        best = prune(best, exps, scaling.c, criterion, inv=inv)
     refits.append(best)
 
     table = [
@@ -460,4 +583,5 @@ def discover_sindy(
         }
         for f in refits
     ]
-    return DiscoveryResult(best.model, best, method, table)
+    invs = [] if inv is None else inv.describe(species)
+    return DiscoveryResult(best.model, best, method, table, invs)

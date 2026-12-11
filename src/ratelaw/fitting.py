@@ -21,6 +21,7 @@ are local (Wald) intervals; for strongly non-linear parameters such as
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Callable
 
 import numpy as np
 from scipy import stats
@@ -90,6 +91,21 @@ def evaluate(model: RateModel, exps: list[Experiment], scale: np.ndarray) -> Fit
     return FitResult(model, rss, n, k, aicc(rss, n, k), bic(rss, n, k), ok)
 
 
+def effective_params(model: RateModel, W: np.ndarray) -> int:
+    """Free parameters of a model whose rate terms obey the balances ``W N_t = 0``.
+
+    Each monomial ``t`` with coefficients on species ``S_t`` loses
+    ``rank(W[:, S_t])`` degrees of freedom (e.g. ``A <=> B`` under
+    ``A + B = const`` has 4 non-zero coefficients but 2 free parameters).
+    """
+    k = model.n_params()
+    for t in range(len(model.monos)):
+        support = np.flatnonzero(model.N[t])
+        if len(support):
+            k -= int(np.linalg.matrix_rank(W[:, support]))
+    return max(k, 1)
+
+
 def _param_index(model: RateModel) -> list[tuple[str, int, int]]:
     idx = [("N", t, i) for t, i in zip(*np.nonzero(model.N))]
     if model.D is not None:
@@ -107,12 +123,42 @@ def _param_name(model: RateModel, kind: str, a: int, i: int) -> str:
 
 
 def refit(
-    model: RateModel, exps: list[Experiment], scale: np.ndarray, max_nfev: int = 300
+    model: RateModel,
+    exps: list[Experiment],
+    scale: np.ndarray,
+    max_nfev: int = 300,
+    free: list[int] | None = None,
+    complete: Callable[[RateModel], RateModel] | None = None,
+    balance: np.ndarray | None = None,
+    balance_weight: float = 1e3,
 ) -> FitResult:
-    """Nonlinear least-squares refit of all non-zero coefficients of ``model``."""
+    """Nonlinear least-squares refit of the non-zero coefficients of ``model``.
+
+    Args:
+        model: model whose non-zero coefficients are the parameters (and the
+            initial guess).
+        exps: experiments.
+        scale: per-species residual scale.
+        max_nfev: maximum residual evaluations.
+        free: if given, only the rate columns of these species are
+            parameters; the others are produced by ``complete`` (used to
+            impose conservation laws, see :mod:`ratelaw.conservation`).
+        complete: maps a model with the free columns set to the full model.
+        balance: conservation laws ``W`` (k x n_species). Adds the soft
+            constraint ``sum_i W[r, i] * N[t, i] = 0`` for every monomial ``t``
+            (mass balance of every rate term) as heavily weighted pseudo-
+            residuals. They shape the fit but are *not* counted in the RSS
+            used for the information criteria.
+        balance_weight: weight of the balance residuals (relative imbalance
+            of ~1/weight costs as much as one noise standard deviation).
+    """
+    if complete is None:
+        complete = lambda m: m  # noqa: E731
     idx = _param_index(model)
+    if free is not None:
+        idx = [p for p in idx if p[2] in free]
     if not idx:
-        return evaluate(model, exps, scale)
+        return evaluate(complete(model), exps, scale)
 
     def build(x: np.ndarray) -> RateModel:
         N = np.zeros_like(model.N)
@@ -125,10 +171,23 @@ def refit(
         m = RateModel(model.species, model.monos, N, D)
         if m.D is None and D is not None:  # keep the slot even if a value hits 0
             m.D = D
-        return m
+        return complete(m)
 
     x0 = np.array([model.N[a, i] if k == "N" else model.D[a, i] for k, a, i in idx])  # type: ignore[index]
-    fun = lambda x: residuals(build(x), exps, scale)[0]  # noqa: E731
+    # characteristic rate (concentration scale / time horizon) for the balance residuals
+    rate_scale = float(np.mean(scale)) / max(float(e.t[-1] - e.t[0]) for e in exps)
+
+    def fun(x: np.ndarray) -> np.ndarray:
+        m = build(x)
+        r = residuals(m, exps, scale)[0]
+        if balance is None or balance.size == 0:
+            return r
+        # imbalance of every rate term, evaluated at the characteristic
+        # concentrations and expressed relative to the characteristic rate
+        mono_scale = np.prod(scale[None, :] ** m.monos, axis=1)
+        imb = (m.N * mono_scale[:, None]) @ balance.T  # (terms, k)
+        return np.concatenate([r, balance_weight * imb.ravel() / rate_scale])
+
     try:
         sol = least_squares(fun, x0, x_scale=np.maximum(np.abs(x0), 1e-8), method="trf", max_nfev=max_nfev)
         x = sol.x
@@ -138,13 +197,15 @@ def refit(
     fitted = build(x)
     r, ok = residuals(fitted, exps, scale)
     rss, n, k = float(r @ r), r.size, len(x)
+    if balance is not None and balance.size:
+        k = effective_params(fitted, balance)
     dof = max(n - k, 1)
     s2 = rss / dof
     try:
         cov = np.linalg.pinv(J.T @ J) * s2
         se = np.sqrt(np.clip(np.diag(cov), 0, None))
     except np.linalg.LinAlgError:
-        se = np.full(k, np.nan)
+        se = np.full(len(x), np.nan)
     q = stats.t.ppf(0.975, dof)
     names = [_param_name(fitted, kind, a, i) for kind, a, i in idx]
     return FitResult(

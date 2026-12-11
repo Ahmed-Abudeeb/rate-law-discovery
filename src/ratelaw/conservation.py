@@ -16,8 +16,16 @@ mass conservation and extrapolates badly. Here the invariants are
    the variation of ``w . c`` is small compared with the variation of the
    species it combines (otherwise, at high noise, everything would look
    "conserved");
-2. **imposed**: rates are discovered only for the independent species; the
-   rates of the dependent species follow exactly from ``W dc/dt = 0``.
+2. **imposed** as a soft constraint in every coupled NLS fit: for each rate
+   monomial ``t`` the coefficients must satisfy ``sum_i w_i N[t, i] = 0``
+   (each rate term is mass balanced). Detection is deliberately liberal:
+   each detected set is only a *hypothesis*, and discovery runs with and
+   without it, the information criterion deciding (a false invariant
+   distorts the fit and loses).
+
+(:meth:`Invariants.complete` -- hard elimination of dependent species -- is
+kept for analysis; it is not used in the search because eliminated species
+inherit *numerically* cancelling terms that sparse pruning cannot remove.)
 """
 
 from __future__ import annotations
@@ -93,7 +101,7 @@ def von_neumann_ratio(z_per_exp: list[np.ndarray]) -> float:
 
 
 def detect_invariants(
-    exps: list[Experiment], max_coef: int = 2, min_ratio: float = 0.7, rel_tol: float = 0.3
+    exps: list[Experiment], max_coef: int = 2, min_ratio: float = 0.5, rel_tol: float = 0.5
 ) -> Invariants:
     """Find small-integer conservation laws supported by the data.
 
