@@ -1,0 +1,14 @@
+{
+  "noise": 0.02,
+  "level": "medium",
+  "votes": {
+    "dA: {A,B^2} | dB: {A,A*C,B} | dC: {A,B}": 1,
+    "dA: {A} | dB: {A,B} | dC: {B}": 3
+  },
+  "structure": "dA: {A} | dB: {A,B} | dC: {B}",
+  "T_ref": 344.63743737887154,
+  "prediction_nrmse": {
+    "isothermal 370 K (unseen)": 0.0076498840411594665,
+    "ramp 330 -> 375 K": 0.002321326511212983
+  }
+}
