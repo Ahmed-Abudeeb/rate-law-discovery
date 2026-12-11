@@ -1,0 +1,12 @@
+# Pinned versions used to produce the results in this repository (Python 3.13).
+numpy==2.5.5
+scipy==1.18.1
+pandas==3.1.2
+matplotlib==3.11.2
+pysindy==2.1.0
+scikit-learn==1.10.0
+sympy==1.14.0
+pysr==2.7.3
+juliacall==0.9.36
+streamlit==1.68.0
+pytest==9.2.0

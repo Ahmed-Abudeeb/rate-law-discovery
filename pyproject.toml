@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ratelaw"
+version = "0.1.0"
+description = "Data-driven discovery of chemical rate laws (SINDy, symbolic regression, mass-action enumeration)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = ["numpy", "scipy", "pandas", "matplotlib", "pysindy"]
+
+[project.optional-dependencies]
+pysr = ["pysr"]
+app = ["streamlit"]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::UserWarning"]
