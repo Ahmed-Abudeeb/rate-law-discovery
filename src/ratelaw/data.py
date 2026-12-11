@@ -156,12 +156,19 @@ def frame_to_experiments(
     time_col: str = "time",
     exp_col: str = "experiment",
     temp_col: str = "T",
+    c0: str = "smooth",
 ) -> list[Experiment]:
     """Parse a long-format concentration table into experiments.
 
     Every column that is not ``experiment``/``time``/``T`` is a species unless
     ``species`` is given. If there is no experiment column, all rows form one
-    experiment. The feed ``c0`` is taken as the first sample of each experiment.
+    experiment.
+
+    The initial condition used to simulate models is, by default, the GCV
+    smoothing-spline value at the first sample time (``c0="smooth"``): a single
+    noisy first reading would otherwise bias the whole fit (other terms
+    compensate for a wrong starting point). Use ``c0="first"`` to take the
+    first row as is (e.g. when it is the exactly known feed).
     """
     df = df.copy()
     if exp_col not in df.columns:
@@ -173,7 +180,13 @@ def frame_to_experiments(
         g = g.sort_values(time_col)
         C = g[species].to_numpy(float)
         T = float(g[temp_col].iloc[0]) if temp_col in g.columns else None
-        exps.append(Experiment(g[time_col].to_numpy(float), C, C[0].copy(), list(species), T))
+        t = g[time_col].to_numpy(float)
+        start = C[0].copy()
+        if c0 == "smooth" and len(t) >= 5:
+            from .derivatives import fit_splines
+
+            start = np.array([s_(t[0]) for s_ in fit_splines(t, C)], dtype=float)
+        exps.append(Experiment(t, C, start, list(species), T))
     return exps
 
 

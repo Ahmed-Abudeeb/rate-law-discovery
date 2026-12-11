@@ -16,9 +16,10 @@ mass conservation and extrapolates badly. Here the invariants are
    the variation of ``w . c`` is small compared with the variation of the
    species it combines (otherwise, at high noise, everything would look
    "conserved");
-2. **imposed** as a soft constraint in every coupled NLS fit: for each rate
-   monomial ``t`` the coefficients must satisfy ``sum_i w_i N[t, i] = 0``
-   (each rate term is mass balanced). Detection is deliberately liberal:
+2. **imposed** as a soft constraint in every coupled NLS fit: the rates
+   must satisfy ``W . rate(c) = 0`` at every measured composition (for
+   mass-action laws: each rate term is balanced; for rational laws the
+   denominators must also match). Detection is deliberately liberal:
    each detected set is only a *hypothesis*, and discovery runs with and
    without it, the information criterion deciding (a false invariant
    distorts the fit and loses).

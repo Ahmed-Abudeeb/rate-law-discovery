@@ -96,12 +96,17 @@ def effective_params(model: RateModel, W: np.ndarray) -> int:
 
     Each monomial ``t`` with coefficients on species ``S_t`` loses
     ``rank(W[:, S_t])`` degrees of freedom (e.g. ``A <=> B`` under
-    ``A + B = const`` has 4 non-zero coefficients but 2 free parameters).
+    ``A + B = const`` has 4 non-zero coefficients but 2 free parameters);
+    denominator rows are treated the same way (a Michaelis-Menten law for
+    S and P under ``S + P = const`` has one Vmax and one Km).
     """
     k = model.n_params()
-    for t in range(len(model.monos)):
-        support = np.flatnonzero(model.N[t])
-        if len(support):
+    rows = [model.N[t] for t in range(len(model.monos))]
+    if model.D is not None:  # shared denominators: e.g. one Km for S and P
+        rows += [model.D[j] for j in range(model.n_species)]
+    for row in rows:
+        support = np.flatnonzero(row)
+        if len(support) > 1 or (len(support) == 1 and W[:, support].any()):
             k -= int(np.linalg.matrix_rank(W[:, support]))
     return max(k, 1)
 
@@ -145,10 +150,10 @@ def refit(
             impose conservation laws, see :mod:`ratelaw.conservation`).
         complete: maps a model with the free columns set to the full model.
         balance: conservation laws ``W`` (k x n_species). Adds the soft
-            constraint ``sum_i W[r, i] * N[t, i] = 0`` for every monomial ``t``
-            (mass balance of every rate term) as heavily weighted pseudo-
-            residuals. They shape the fit but are *not* counted in the RSS
-            used for the information criteria.
+            constraint ``W . rate(c) = 0`` at every measured composition
+            (the rates must conserve what the data conserve) as heavily
+            weighted pseudo-residuals. They shape the fit but are *not*
+            counted in the RSS used for the information criteria.
         balance_weight: weight of the balance residuals (relative imbalance
             of ~1/weight costs as much as one noise standard deviation).
     """
@@ -176,17 +181,19 @@ def refit(
     x0 = np.array([model.N[a, i] if k == "N" else model.D[a, i] for k, a, i in idx])  # type: ignore[index]
     # characteristic rate (concentration scale / time horizon) for the balance residuals
     rate_scale = float(np.mean(scale)) / max(float(e.t[-1] - e.t[0]) for e in exps)
+    C_obs = np.concatenate([e.C for e in exps])
+    w_bal = balance_weight / np.sqrt(len(C_obs))
 
     def fun(x: np.ndarray) -> np.ndarray:
         m = build(x)
         r = residuals(m, exps, scale)[0]
         if balance is None or balance.size == 0:
             return r
-        # imbalance of every rate term, evaluated at the characteristic
-        # concentrations and expressed relative to the characteristic rate
-        mono_scale = np.prod(scale[None, :] ** m.monos, axis=1)
-        imb = (m.N * mono_scale[:, None]) @ balance.T  # (terms, k)
-        return np.concatenate([r, balance_weight * imb.ravel() / rate_scale])
+        # mass balance of the *rates* at every measured composition:
+        # W . r(c) = 0. Valid for rational laws too (it requires balanced
+        # numerators and matching denominators).
+        imb = m.rates(C_obs) @ balance.T
+        return np.concatenate([r, w_bal * imb.ravel() / rate_scale])
 
     try:
         sol = least_squares(fun, x0, x_scale=np.maximum(np.abs(x0), 1e-8), method="trf", max_nfev=max_nfev)

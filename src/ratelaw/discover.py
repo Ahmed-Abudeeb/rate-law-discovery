@@ -538,7 +538,7 @@ def _discover_core(
     """Stages (c)-(e) under a fixed conservation-law hypothesis ``inv``.
 
     The hypothesis enters every coupled NLS fit as a soft mass-balance
-    constraint on each rate term (see :func:`ratelaw.fitting.refit`), so a
+    constraint ``W . rate(c) = 0`` (see :func:`ratelaw.fitting.refit`), so a
     term that appears in only one species cannot be balanced and is driven
     to zero -- and then removed by pruning.
     """
