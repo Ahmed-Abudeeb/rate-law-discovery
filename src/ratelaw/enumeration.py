@@ -25,7 +25,8 @@ simulation would be slow, so a two-stage search is used:
 1. **Screening** -- the integral form makes every network *linear* in its
    rate constants: ``c(t) - c(t0) = sum_r nu_r k_r int m_r dt``. A
    non-negative least-squares fit (``scipy.optimize.nnls``) gives the RSS of
-   every network in milliseconds.
+   every network in milliseconds; networks are ranked by BIC (ranking by
+   RSS alone would always favour the largest networks).
 2. **Refinement** -- the ``n_refine`` best networks are refitted by
    simulation-based nonlinear least squares (log-parametrised, ``k > 0``)
    and ranked by BIC (AICc is reported too; see :mod:`ratelaw.discover` for why
@@ -183,7 +184,9 @@ def enumerate_networks(
             k_s, rnorm = nnls(A, b)
             if np.any(k_s <= 0):  # a reaction with k = 0 is a smaller network
                 continue
-            screened.append((rnorm**2, combo, k_s / scaling.t))
+            # rank by BIC, not RSS: a larger network always has RSS <= its
+            # subsets, so ranking by RSS would crowd out small (true) networks
+            screened.append((bic(max(rnorm**2, 1e-300), len(b), size), combo, k_s / scaling.t))
     screened.sort(key=lambda x: x[0])
 
     fits: list[NetworkFit] = []

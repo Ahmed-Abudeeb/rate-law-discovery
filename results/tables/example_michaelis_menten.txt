@@ -1,0 +1,9 @@
+method: sindy-integral
+imposed conservation laws: S + P = const
+dS/dt = (-0.8753*S) / (1 +2.305*S)
+dP/dt = (+0.8753*S) / (1 +2.305*S)
+BIC = -2140.63, AICc = -2148.37, scaled RSS = 0.9114, n_params = 2
+  dS: S          -0.8753  (95% CI -1.068 .. -0.6829)
+  dP: S          +0.8753  (95% CI +0.6829 .. +1.068)
+  dS: den S      +2.305  (95% CI +1.605 .. +3.005)
+  dP: den S      +2.305  (95% CI +1.605 .. +3.005)

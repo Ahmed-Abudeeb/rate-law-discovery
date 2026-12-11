@@ -135,6 +135,13 @@ refitted by nonlinear least squares, improved by single/pair swaps and backward 
 **BIC**, which is *consistent* (finds the true structure as data grow), whereas AIC admits each
 irrelevant term with ≈16 % probability. The table shows the conservation-law hypotheses that were tested:"""),
         ("code", """pd.DataFrame([c for c in res.candidates if "hypothesis" in c])"""),
+        ("md", """**Reading the result.** The selected model is the true A→B→C network plus one small extra term,
+$\pm 0.0047\,C^2$ in the B and C balances (≈1.5 % of $k_2$ at the concentrations involved). On *these*
+45 noisy points BIC genuinely prefers it over the true network (compare the enumeration baseline's BIC
+for A→B→C below), so this is what the data support — not a search failure. This is the realistic end
+point of automated discovery: the algorithm proposes, the kineticist judges. Here the term is tiny,
+mass-balanced, and its removal barely changes the predictions; in the benchmark it counts as a failure.
+The rate constants of the true terms are recovered within 2–5 % with 95 % CIs that cover the truth."""),
         ("md", """## Same data, other methods
 
 Derivative-based SINDy variants, the mass-action enumeration baseline and an ablation without the
@@ -228,7 +235,7 @@ cs[["curve", "discovered", "best textbook", "k_app [1/min]", "rmse discovered", 
         ("md", """## Interpretation
 
 * **Types A and B** — discovery returns $\\dot c = a c - b c^2$ (or an equivalent saturating form) and
-  beats pseudo-first-order by a factor 2–10 in RMSE. For type A the rate vanishes at $c = a/b > 0$: the
+  beats pseudo-first-order by a factor 1.3–11 in RMSE (median 7.5). For type A the rate vanishes at $c = a/b > 0$: the
   model says the reaction **stalls at a plateau**. A positive first-order term is not an elementary
   step; it is an *effective* law flagging a hidden variable — consistent with the authors' mechanism, in
   which the rate is limited by dissolved H₂ that is produced and lost during the run but not measured.

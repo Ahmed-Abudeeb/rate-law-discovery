@@ -110,7 +110,8 @@ def error_curves(df: pd.DataFrame, pysr: pd.DataFrame | None) -> None:
     for ax in axes:
         ax.set_xlabel("noise level")
         ax.set_xticks(noises, [f"{n:.0%}" for n in noises])
-    axes[0].legend(fontsize=7, loc="lower left")
+    h, lab = axes[0].get_legend_handles_labels()
+    fig.legend(h, lab, loc="lower center", ncol=3, fontsize=8, bbox_to_anchor=(0.5, -0.12))
     fig.tight_layout()
     fig.savefig(FIG / "errors_vs_noise.png", dpi=160)
     plt.close(fig)
@@ -118,26 +119,33 @@ def error_curves(df: pd.DataFrame, pysr: pd.DataFrame | None) -> None:
 
 def example_fit() -> None:
     """Hero figure: noisy sparse Michaelis-Menten data -> discovered saturating law."""
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from run_benchmark import seed_for
+
     s = get_system("michaelis_menten")
-    exps = make_dataset(s, DATA_LEVELS["medium"], 0.05, seed=11)
+    # the benchmark's own dataset (rich data, 5% noise, replicate 0); integral SINDy
+    # recovers the saturating law in 3/3 replicates of this condition
+    exps = make_dataset(s, DATA_LEVELS["rich"], 0.05, seed=seed_for("michaelis_menten", 0.05, "rich", 0))
     res = discover_sindy(exps, "sindy-integral")
     fig, axes = plt.subplots(1, 2, figsize=(10, 3.6), gridspec_kw={"width_ratios": [1.4, 1]})
     ax = axes[0]
-    for j, e in enumerate(exps):
+    for j, e in enumerate(exps[:4]):
         tt = np.linspace(0, e.t[-1], 200)
         ax.plot(e.t, e.C[:, 0], "o", color=COLORS[j], ms=5, label=f"experiment {j + 1}: S0 = {e.c0[0]:.2f} M")
         ax.plot(tt, s.model.simulate(e.c0, tt)[:, 0], color=COLORS[j], lw=3, alpha=0.25)
         ax.plot(tt, res.model.simulate(e.c0, tt)[:, 0], "--", color=COLORS[j], lw=1.5)
     ax.set_xlabel("time [min]")
     ax.set_ylabel("substrate S [mol/L]")
-    ax.set_title("5% noise, 3 experiments x 15 samples  (dots: data, band: truth, dashed: discovered)", fontsize=9)
+    ax.set_title("5% noise, 6 experiments x 30 samples (4 shown) - dots: data, band: truth, dashed: discovered",
+                 fontsize=8)
     ax.legend(fontsize=7)
     ax = axes[1]
     S = np.linspace(0, 3.2, 200)[:, None]
     C = np.hstack([S, np.zeros_like(S)])
     ax.plot(S, -s.model.rates(C)[:, 0], color=COLORS[0], lw=3, alpha=0.3, label="true  Vmax S/(Km+S)")
     ax.plot(S, -res.model.rates(C)[:, 0], "--", color=COLORS[0], lw=1.5, label="discovered")
-    poly = res.model  # noqa: F841
     ax.set_xlabel("S [mol/L]")
     ax.set_ylabel("rate -dS/dt [mol/(L min)]")
     a = res.model.D[0, 0] if res.model.D is not None else np.nan
